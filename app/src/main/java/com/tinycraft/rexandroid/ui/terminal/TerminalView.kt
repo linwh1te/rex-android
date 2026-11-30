@@ -3,6 +3,7 @@ package com.tinycraft.rexandroid.ui.terminal
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.os.SystemClock
 import android.text.InputType
@@ -15,6 +16,7 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.CursorAnchorInfo
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
@@ -221,6 +223,7 @@ class TerminalView(context: Context) : View(context) {
             setScrollFromPixels(target)
             postInvalidateOnAnimation()
         }
+        if (cursorMonitor) scheduleCursorReport()
     }
 
     private fun drawScrollIndicator(canvas: Canvas, th: TerminalTheme, total: Int, rows: Int) {
@@ -652,6 +655,8 @@ class TerminalView(context: Context) : View(context) {
         outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_ACTION_NONE
         outAttrs.initialSelStart = 0
         outAttrs.initialSelEnd = 0
+        cursorMonitor = false
+        lastAnchor = null
         return TermInputConnection()
     }
 
@@ -700,6 +705,16 @@ class TerminalView(context: Context) : View(context) {
             return true
         }
 
+        // Input methods ask where the cursor is to place their candidate window next to it.
+        override fun requestCursorUpdates(cursorUpdateMode: Int): Boolean {
+            cursorMonitor = cursorUpdateMode and InputConnection.CURSOR_UPDATE_MONITOR != 0
+            if (cursorUpdateMode and InputConnection.CURSOR_UPDATE_IMMEDIATE != 0) post { reportCursor(force = true) }
+            return true
+        }
+
+        override fun requestCursorUpdates(cursorUpdateMode: Int, cursorUpdateFilter: Int): Boolean =
+            requestCursorUpdates(cursorUpdateMode)
+
         private fun send(text: String) {
             if (text.isEmpty()) return
             noteInput()
@@ -719,6 +734,73 @@ class TerminalView(context: Context) : View(context) {
     private fun setPreedit(text: String?) {
         preedit = text?.takeIf { it.isNotEmpty() }
         invalidate()
+    }
+
+    // ------------------------------------------------------------ cursor position for input methods
+
+    private var cursorMonitor = false
+    private var reportPending = false
+    private var lastAnchor: List<Any?>? = null
+    private val screenLoc = IntArray(2)
+    private val anchorMatrix = Matrix()
+
+    /** After a frame, report the cursor if it moved (output, scrolling, preedit, layout). */
+    private fun scheduleCursorReport() {
+        if (reportPending) return
+        reportPending = true
+        post {
+            reportPending = false
+            reportCursor(force = false)
+        }
+    }
+
+    /**
+     * Sends the input method the terminal cursor and the preedit drawn over it, as a
+     * [CursorAnchorInfo] in this view's coordinates plus a matrix to screen coordinates.
+     */
+    private fun reportCursor(force: Boolean) {
+        if (!isFocused) return
+        val imm = context.getSystemService(InputMethodManager::class.java) ?: return
+        val cw = renderer.cellWidth * scale
+        val ch = renderer.cellHeight * scale
+        var col = -1
+        var row = -1
+        val t = session?.terminal
+        if (t != null) synchronized(t.lock) {
+            val cur = t.cursor
+            val cy = cur.y + scrollOffset
+            if (cy in 0 until t.rows && cur.x in 0 until t.cols) {
+                col = cur.x
+                row = cy
+            }
+        }
+        getLocationOnScreen(screenLoc)
+        val pre = preedit
+        val key = listOf(col, row, cw, ch, screenLoc[0], screenLoc[1], pre)
+        if (!force && key == lastAnchor) return
+        lastAnchor = key
+
+        anchorMatrix.setTranslate(screenLoc[0].toFloat(), screenLoc[1].toFloat())
+        val b = CursorAnchorInfo.Builder().setMatrix(anchorMatrix)
+        // The connection's editable only ever holds the composition, so it starts at 0.
+        val len = pre?.length ?: 0
+        b.setSelectionRange(len, len)
+        if (pre != null) b.setComposingText(0, pre)
+        if (row >= 0) {
+            val top = row * ch
+            val bottom = top + ch
+            var x = col * cw
+            if (pre != null) {
+                val adv = renderer.preeditAdvances(pre)
+                for (i in pre.indices) {
+                    val w = adv[i] * scale
+                    b.addCharacterBounds(i, x, top, x + w, bottom, CursorAnchorInfo.FLAG_HAS_VISIBLE_REGION)
+                    x += w
+                }
+            }
+            b.setInsertionMarkerLocation(x, top, top + renderer.baseline * scale, bottom, CursorAnchorInfo.FLAG_HAS_VISIBLE_REGION)
+        }
+        imm.updateCursorAnchorInfo(this, b.build())
     }
 
     override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: android.graphics.Rect?) {

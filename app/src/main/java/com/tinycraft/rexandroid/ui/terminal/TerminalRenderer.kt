@@ -102,7 +102,7 @@ class TerminalRenderer(context: Context) {
 
     var cellWidth = 10f; private set
     var cellHeight = 20f; private set
-    private var baseline = 15f
+    var baseline = 15f; private set
     private var underlineY = 17f
     private var strokeWidth = 1f
     var fontSizePx = 28f; private set
@@ -118,6 +118,16 @@ class TerminalRenderer(context: Context) {
         baseline = -fm.ascent + (cellHeight - (fm.descent - fm.ascent)) / 2f
         strokeWidth = max(1f, sizePx / 14f)
         underlineY = min(cellHeight - strokeWidth, baseline + max(strokeWidth * 1.5f, fm.descent * 0.45f))
+    }
+
+    /** The advance of each char of [text] as [draw] paints the preedit, in unscaled pixels. */
+    fun preeditAdvances(text: String): FloatArray {
+        textPaint.typeface = fonts.regular
+        textPaint.isFakeBoldText = false
+        textPaint.textSkewX = 0f
+        val out = FloatArray(text.length)
+        textPaint.getTextWidths(text, out)
+        return out
     }
 
     // ------------------------------------------------------------ colors
