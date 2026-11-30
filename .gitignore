@@ -1,0 +1,10 @@
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+.DS_Store
+captures/
+.kotlin/
+# Themes converted from the Rex app's design tokens: used by local builds, not distributed.
+app/src/main/assets/themes.json

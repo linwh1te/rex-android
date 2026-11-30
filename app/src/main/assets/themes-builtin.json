@@ -1,0 +1,44 @@
+[
+  {
+    "id": "plain-dark",
+    "name": "Plain Dark",
+    "appearance": "dark",
+    "background": "#16181d",
+    "foreground": "#d7dae0",
+    "cursor": "#f2c35b",
+    "cursorText": "#16181d",
+    "selectionBackground": "#33415c",
+    "selectionForeground": "#eef1f6",
+    "ansi": ["#23262d", "#e5636b", "#8cc265", "#e3b55a", "#5fa3e8", "#c27fd8", "#4fbcc4", "#c8ccd4",
+             "#5c6370", "#f08a90", "#a9d88a", "#f0cd84", "#8ac1f5", "#d9a3ea", "#7fd6dc", "#f1f3f6"],
+    "ui": {
+      "bg": "#16181d", "sidebar": "#1b1e24", "raised": "#22262d", "pane": "#16181d",
+      "border": "#2c3038", "border-strong": "#3b404a", "hover": "#252930", "control": "#22262d",
+      "control-on-overlay": "#2a2e36", "selected": "#2b3443",
+      "text": "#d7dae0", "text-secondary": "#9aa1ad", "text-tertiary": "#6b7280",
+      "accent-solid": "#f2c35b", "accent-on-solid": "#16181d", "accent-dim": "#4a3f26", "accent-dim-subtle": "#2c2820",
+      "danger": "#e5636b", "success": "#8cc265", "warning": "#e3b55a", "info": "#5fa3e8"
+    }
+  },
+  {
+    "id": "plain-light",
+    "name": "Plain Light",
+    "appearance": "light",
+    "background": "#fbfbf9",
+    "foreground": "#2b2f36",
+    "cursor": "#b45309",
+    "cursorText": "#ffffff",
+    "selectionBackground": "#cfe0f7",
+    "selectionForeground": "#1f2329",
+    "ansi": ["#2b2f36", "#c4323b", "#3f8a2e", "#a86b00", "#2f6fca", "#9b4dbf", "#13838c", "#d6d8dc",
+             "#6b7280", "#db4f57", "#55a042", "#c48612", "#4a86dd", "#b065d1", "#2b9aa3", "#f3f4f6"],
+    "ui": {
+      "bg": "#fbfbf9", "sidebar": "#f2f2ef", "raised": "#ffffff", "pane": "#fbfbf9",
+      "border": "#e2e2de", "border-strong": "#cfcfca", "hover": "#ececea", "control": "#f0f0ed",
+      "control-on-overlay": "#ffffff", "selected": "#e3e9f2",
+      "text": "#2b2f36", "text-secondary": "#5f6670", "text-tertiary": "#8b929c",
+      "accent-solid": "#b45309", "accent-on-solid": "#ffffff", "accent-dim": "#f3e2cc", "accent-dim-subtle": "#f8efe3",
+      "danger": "#c4323b", "success": "#3f8a2e", "warning": "#a86b00", "info": "#2f6fca"
+    }
+  }
+]

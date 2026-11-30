@@ -1,0 +1,6 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <!-- A terminal prompt: chevron and cursor bar. -->
+    <path android:fillColor="#4FE3C1" android:pathData="M36,40l16,14 -16,14 -5,-5.6 9.6,-8.4 -9.6,-8.4z" />
+    <path android:fillColor="#E8EEF2" android:pathData="M56,62h22v7H56z" />
+</vector>
