@@ -8,3 +8,5 @@ captures/
 .kotlin/
 # Themes converted from the Rex app's design tokens: used by local builds, not distributed.
 app/src/main/assets/themes.json
+# Local keymap exported from a Rex config: used by local builds, not distributed.
+app/src/main/assets/keymap.json

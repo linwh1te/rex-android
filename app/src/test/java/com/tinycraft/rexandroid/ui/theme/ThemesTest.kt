@@ -17,4 +17,20 @@ class ThemesTest {
         assertEquals(ThemeRepository.xtermColor(196), themes[0].palette[196])
         assertEquals(0xFFF2C35B.toInt(), themes[0].ui.accent)
     }
+
+    @Test
+    fun flatWhiteThemeParses() {
+        val file = File("src/main/assets/themes.json")
+        if (!file.exists()) return
+        val themes = ThemeRepository.parseAll(file.readText())
+        val fw = themes.firstOrNull { it.id == "flat-white" }
+        assertTrue("flat-white should be in themes.json", fw != null)
+        assertEquals("Flat White", fw!!.name)
+        assertTrue(fw.dark)
+        assertEquals(0xFF323232.toInt(), fw.background)
+        assertEquals(0xFFEEEEEC.toInt(), fw.foreground)
+        assertEquals(0xFFD25252.toInt(), fw.palette[1])
+        assertEquals(0xFFA5C261.toInt(), fw.palette[2])
+        assertEquals(0xFFFFC66D.toInt(), fw.palette[3])
+    }
 }

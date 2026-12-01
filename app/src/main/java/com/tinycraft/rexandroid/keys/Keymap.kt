@@ -1,8 +1,13 @@
 package com.tinycraft.rexandroid.keys
 
+import com.tinycraft.rexandroid.protocol.RexJson
+import com.tinycraft.rexandroid.protocol.arr
 import com.tinycraft.rexandroid.protocol.arrAt
 import com.tinycraft.rexandroid.protocol.obj
+import com.tinycraft.rexandroid.protocol.objAt
+import com.tinycraft.rexandroid.protocol.putIf
 import com.tinycraft.rexandroid.protocol.str
+import com.tinycraft.rexandroid.protocol.strings
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -83,6 +88,14 @@ data class Binding(
     val mode: String?,
     val source: String?,
 ) {
+    fun toJson(): JsonObject = buildJsonObject {
+        put("keys", strings(rawKeys))
+        put("action", action)
+        if (args != null) put("args", args)
+        putIf("mode", mode)
+        putIf("source", source)
+    }
+
     companion object {
         fun parse(o: JsonObject): Binding? {
             val raw = o.arrAt("keys").mapNotNull { (it as? JsonPrimitive)?.content }
@@ -229,4 +242,38 @@ object DefaultBindings {
 
     fun local(includeCtrlShift: Boolean): List<Binding> =
         (layer(includeCtrlShift)["bindings"] as JsonArray).mapNotNull { (it as? JsonObject)?.let(Binding::parse) }
+}
+
+/**
+ * User keybindings synced from a configured Rex server or bundled locally in `assets/keymap.json`.
+ * Applied above `default` bindings on hosts that don't have their own `init.lua`.
+ */
+object UserKeymap {
+    data class Layer(val hash: String, val bindings: List<Binding>)
+
+    fun parseLayer(json: String): Layer? {
+        val el = runCatching { RexJson.parseToJsonElement(json) }.getOrNull() ?: return null
+        val obj = el.obj()
+        val arr = obj?.arrAt("bindings") ?: el.arr() ?: return null
+        val bindings = arr.mapNotNull { it.obj()?.let(Binding::parse) }
+        return Layer(obj?.str("hash") ?: "", bindings)
+    }
+
+    fun encodeLayer(hash: String, bindings: List<Binding>): String = buildJsonObject {
+        put("hash", hash)
+        put("bindings", JsonArray(bindings.map { it.toJson() }))
+    }.toString()
+
+    fun merge(user: List<Binding>, base: List<Binding>): List<Binding> {
+        if (user.isEmpty()) return base
+        val filtered = user.filter { it.action != "client.key.forward" }
+        if (filtered.isEmpty()) return base
+        val seen = HashSet<List<Any?>>(filtered.size + base.size)
+        val out = ArrayList<Binding>(filtered.size + base.size)
+        for (b in filtered + base) {
+            val key = listOf(b.rawKeys, b.action, b.args, b.mode)
+            if (seen.add(key)) out.add(b)
+        }
+        return out
+    }
 }

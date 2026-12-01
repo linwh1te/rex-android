@@ -68,6 +68,76 @@ class KeymapTest {
     }
 
     @Test
+    fun userKeymapRoundTripAndMerge() {
+        val sample = """
+            {
+              "hash": "abc123",
+              "bindings": [
+                {"keys": ["ctrl+shift+h"], "action": "pane.focus", "args": {"direction": "left"}, "source": "init.lua:152"},
+                {"keys": ["ctrl+a", "c"], "action": "client.tab.new", "source": "init.lua:82"},
+                {"keys": ["ctrl+k"], "action": "client.key.forward", "source": "init.lua:10"}
+              ]
+            }
+        """.trimIndent()
+        val layer = UserKeymap.parseLayer(sample)
+        assertNotNull(layer)
+        assertEquals("abc123", layer!!.hash)
+        assertEquals(3, layer.bindings.size)
+
+        val encoded = UserKeymap.encodeLayer(layer.hash, layer.bindings)
+        val decoded = UserKeymap.parseLayer(encoded)
+        assertEquals(layer, decoded)
+
+        val defaults = DefaultBindings.local(includeCtrlShift = true)
+        val merged = UserKeymap.merge(layer.bindings, defaults)
+        assertEquals("ctrl+shift+h", merged[0].rawKeys.single())
+        assertEquals(listOf("ctrl+a", "c"), merged[1].rawKeys)
+        assertTrue(merged.none { it.action == "client.key.forward" })
+        assertEquals(2 + defaults.size, merged.size)
+    }
+
+    @Test
+    fun matchesLocalInitLuaShapes() {
+        fun b(keys: List<String>, action: String) = Binding(keys.map { KeySpec.parse(it)!! }, keys, action, null, null, "init.lua:1")
+        val bindings = listOf(
+            b(listOf("ctrl+a", ","), "client.tab.rename"),
+            b(listOf("ctrl+a", "-"), "pane.split"),
+            b(listOf("ctrl+a", "shift+'"), "pane.split"),
+            b(listOf("ctrl+a", "shift+4"), "session.rename"),
+            b(listOf("ctrl+a", "shift+5"), "pane.split"),
+            b(listOf("ctrl+a", "shift+;"), "client.palette.toggle"),
+            b(listOf("ctrl+a", "shift+\\"), "pane.split"),
+            b(listOf("ctrl+a", "ctrl+up"), "pane.resize"),
+            b(listOf("ctrl+shift+h"), "pane.focus"),
+        )
+        val m = KeyMatcher(bindings) { true }
+
+        // Direct Ctrl+Shift+H
+        val csh = m.offer(key("key_h", Mods.CTRL or Mods.SHIFT, 'h'.code))
+        assertTrue(csh is KeyMatch.Run && csh.binding.action == "pane.focus")
+
+        // Prefix + typed shifted punctuation
+        for ((ch, expectedAction) in listOf(
+            ',' to "client.tab.rename",
+            '-' to "pane.split",
+            '"' to "pane.split",
+            '$' to "session.rename",
+            '%' to "pane.split",
+            ':' to "client.palette.toggle",
+            '|' to "pane.split",
+        )) {
+            assertEquals(KeyMatch.Pending, m.offer(key("key_a", Mods.CTRL, 'a'.code)))
+            val res = m.offer(KeyCodes.keyForTypedChar(ch.code))
+            assertTrue("Expected $expectedAction for $ch, got $res", res is KeyMatch.Run && res.binding.action == expectedAction)
+        }
+
+        // Prefix + Ctrl+Up
+        assertEquals(KeyMatch.Pending, m.offer(key("key_a", Mods.CTRL, 'a'.code)))
+        val resize = m.offer(key("arrow_up", Mods.CTRL))
+        assertTrue(resize is KeyMatch.Run && resize.binding.action == "pane.resize")
+    }
+
+    @Test
     fun typedCharsMapToUsKeys() {
         val pct = KeyCodes.keyForTypedChar('%'.code)
         assertEquals("digit_5", pct.code); assertEquals(Mods.SHIFT, pct.mods); assertEquals('5'.code, pct.unshifted); assertEquals("%", pct.text)

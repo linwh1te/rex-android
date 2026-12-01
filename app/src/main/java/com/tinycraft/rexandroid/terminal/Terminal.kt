@@ -130,6 +130,8 @@ class Terminal(cols: Int, rows: Int, scrollbackRows: Int = 10_000) : VtParser.Ha
     var previousCodepoint = -1
     var passwordInput = false
 
+    val kitty = KittyGraphics()
+
     /** Incremented on every change that could affect what's drawn. */
     @Volatile var version = 0L; private set
 
@@ -865,6 +867,7 @@ class Terminal(cols: Int, rows: Int, scrollbackRows: Int = 10_000) : VtParser.Ha
         mouseTracking = MouseTracking.NONE
         cursorShape = CursorShape.BLOCK; cursorBlink = false; cursorIsDefault = true
         previousCodepoint = -1
+        kitty.clear()
         version++
     }
 
@@ -1101,9 +1104,14 @@ class Terminal(cols: Int, rows: Int, scrollbackRows: Int = 10_000) : VtParser.Ha
     }
 
     override fun apc(data: ByteArray, len: Int, truncated: Boolean) {
-        if (truncated || len < 5) return
-        // Only Rex's own messages are interesting; Kitty graphics etc. are ignored.
-        if (data[0] == 'r'.code.toByte() && data[1] == 'e'.code.toByte() && data[2] == 'x'.code.toByte()) {
+        if (truncated || len < 2) return
+        if (data[0] == 'G'.code.toByte()) {
+            kitty.handleApc(data, len)
+            version++
+            return
+        }
+        // Only Rex's own messages are interesting; others are ignored.
+        if (len >= 5 && data[0] == 'r'.code.toByte() && data[1] == 'e'.code.toByte() && data[2] == 'x'.code.toByte()) {
             listener?.onApc(String(data, 0, len, Charsets.UTF_8))
         }
     }
@@ -1151,6 +1159,7 @@ class Terminal(cols: Int, rows: Int, scrollbackRows: Int = 10_000) : VtParser.Ha
             else -> MouseTracking.NONE
         }
         parser.reset()
+        kitty.clear()
         if (newTitle.isNotEmpty()) listener?.onTitleChanged(newTitle)
         if (newPwd.isNotEmpty()) listener?.onPwdChanged(newPwd)
     }

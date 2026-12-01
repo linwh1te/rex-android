@@ -2,6 +2,8 @@ package com.tinycraft.rexandroid.model
 
 import android.content.Context
 import android.os.Build
+import com.tinycraft.rexandroid.keys.Binding
+import com.tinycraft.rexandroid.keys.UserKeymap
 import com.tinycraft.rexandroid.protocol.RexJson
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -25,11 +27,11 @@ data class AppSettings(
     /** auto, light or dark. */
     val colorScheme: String = "auto",
     val lightTheme: String = "merino-light",
-    val darkTheme: String = "merino-dark",
+    val darkTheme: String = "flat-white",
     val tintWithTheme: Boolean = true,
     val fontSize: Float = 14f,
-    /** jetbrains or system. */
-    val fontFamily: String = "jetbrains",
+    /** recmono, jetbrains or system. */
+    val fontFamily: String = "recmono",
     /** default (follow the program), block, bar or underline. */
     val cursorStyle: String = "default",
     val cursorBlink: Boolean = true,
@@ -52,7 +54,7 @@ data class AppSettings(
 )
 
 /** Persists hosts and settings in SharedPreferences as JSON. */
-class SettingsStore(context: Context) {
+class SettingsStore(private val context: Context) {
     private val prefs = context.getSharedPreferences("rex", Context.MODE_PRIVATE)
 
     private val _settings = MutableStateFlow(loadSettings())
@@ -61,6 +63,10 @@ class SettingsStore(context: Context) {
     private val _hosts = MutableStateFlow(loadHosts())
     val hosts: StateFlow<List<HostConfig>> = _hosts
 
+    private var userKeymapHash = ""
+    private val _userBindings = MutableStateFlow(loadUserBindings())
+    val userBindings: StateFlow<List<Binding>> = _userBindings
+
     private fun loadSettings(): AppSettings = prefs.getString("settings", null)?.let {
         try { RexJson.decodeFromString(AppSettings.serializer(), it) } catch (_: Exception) { null }
     } ?: AppSettings()
@@ -68,6 +74,35 @@ class SettingsStore(context: Context) {
     private fun loadHosts(): List<HostConfig> = prefs.getString("hosts", null)?.let {
         try { RexJson.decodeFromString(ListSerializer(HostConfig.serializer()), it) } catch (_: Exception) { null }
     } ?: emptyList()
+
+    private fun loadUserBindings(): List<Binding> {
+        val bundled = runCatching {
+            context.assets.open("keymap.json").bufferedReader().use { it.readText() }
+        }.getOrNull()?.let(UserKeymap::parseLayer)
+        val saved = prefs.getString("synced_keymap", null)?.let(UserKeymap::parseLayer)
+        val lastBundledHash = prefs.getString("bundled_keymap_hash", null)
+        val chosen = when {
+            bundled != null && (saved == null || (bundled.hash.isNotEmpty() && bundled.hash != lastBundledHash)) -> {
+                prefs.edit()
+                    .putString("bundled_keymap_hash", bundled.hash)
+                    .putString("synced_keymap", UserKeymap.encodeLayer(bundled.hash, bundled.bindings))
+                    .apply()
+                bundled
+            }
+            saved != null -> saved
+            bundled != null -> bundled
+            else -> null
+        }
+        userKeymapHash = chosen?.hash ?: ""
+        return chosen?.bindings ?: emptyList()
+    }
+
+    fun updateSyncedKeymap(hash: String, bindings: List<Binding>) {
+        if (hash == userKeymapHash && bindings == _userBindings.value) return
+        userKeymapHash = hash
+        _userBindings.value = bindings
+        prefs.edit().putString("synced_keymap", UserKeymap.encodeLayer(hash, bindings)).apply()
+    }
 
     fun update(f: (AppSettings) -> AppSettings) {
         val n = f(_settings.value)

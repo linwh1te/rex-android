@@ -291,7 +291,7 @@ private fun TerminalSection(c: AppController) {
     val s by c.settings.collectAsState()
     val colors = Rex.colors
     Group("Typography") {
-        Choice("Terminal Font", null, listOf("jetbrains" to "JetBrains Mono", "system" to "System"), s.fontFamily) { v -> c.store.update { it.copy(fontFamily = v) } }
+        Choice("Terminal Font", null, listOf("recmono" to "RecMonoSmCasual", "jetbrains" to "JetBrains Mono", "system" to "System"), s.fontFamily) { v -> c.store.update { it.copy(fontFamily = v) } }
         Divider()
         SettingRow("Font Size", "${s.fontSize.roundToInt()} pt") {
             Slider(

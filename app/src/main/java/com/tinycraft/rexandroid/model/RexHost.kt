@@ -4,6 +4,7 @@ import android.util.Log
 import com.tinycraft.rexandroid.keys.Binding
 import com.tinycraft.rexandroid.keys.DefaultBindings
 import com.tinycraft.rexandroid.keys.RexKey
+import com.tinycraft.rexandroid.keys.UserKeymap
 import com.tinycraft.rexandroid.protocol.ClientInfo
 import com.tinycraft.rexandroid.protocol.ConnState
 import com.tinycraft.rexandroid.protocol.ControlConnection
@@ -82,6 +83,8 @@ class RexHost(
     private val scope: CoroutineScope,
     clientInfo: ClientInfo,
     private val settings: StateFlow<AppSettings>,
+    private val userBindings: StateFlow<List<Binding>>,
+    private val onUserBindings: (String, List<Binding>) -> Unit,
     private val actionDecls: () -> JsonArray,
     private val performer: suspend (PerformRequest) -> JsonElement?,
     private val tunnel: com.tinycraft.rexandroid.protocol.SshTunnel? = null,
@@ -98,7 +101,8 @@ class RexHost(
     private val _meta = MutableStateFlow<Map<String, BlockMeta>>(emptyMap())
     val meta: StateFlow<Map<String, BlockMeta>> = _meta
 
-    private val _bindings = MutableStateFlow(DefaultBindings.local(settings.value.ctrlShiftShortcuts))
+    private var serverBindings: List<Binding> = DefaultBindings.local(settings.value.ctrlShiftShortcuts)
+    private val _bindings = MutableStateFlow(UserKeymap.merge(userBindings.value, serverBindings))
     val bindings: StateFlow<List<Binding>> = _bindings
 
     private val _serverActions = MutableStateFlow<List<ServerAction>>(emptyList())
@@ -113,6 +117,8 @@ class RexHost(
     @Volatile var hostId: String? = null; private set
     @Volatile var serverVersion: String? = null; private set
     @Volatile var configPath: String? = null; private set
+    @Volatile var configExists: Boolean = false; private set
+    @Volatile var keymapLoaded: Boolean = false; private set
     val clientId: String? get() = conn.clientId
 
     private val statusRecords = ConcurrentHashMap<String, MutableMap<String, JsonObject>>()
@@ -131,6 +137,7 @@ class RexHost(
     fun start() {
         scope.launch { conn.connected.collect { onConnected() } }
         scope.launch { conn.events.collect { e -> try { onEvent(e) } catch (ex: Exception) { Log.w(TAG, "event ${e.type} failed", ex) } } }
+        scope.launch { userBindings.collect { u -> if (!configExists) _bindings.value = UserKeymap.merge(u, serverBindings) } }
         conn.start()
     }
 
@@ -283,14 +290,26 @@ class RexHost(
                 put("actions", actionDecls())
                 put("defaults", JsonArray(listOf(DefaultBindings.layer(settings.value.ctrlShiftShortcuts))))
             }) ?: return
+            val cfg = r.objAt("config")
+            configPath = cfg.str("path")
+            val exists = cfg.bool("exists") == true
+            val hash = cfg.str("hash") ?: ""
+            configExists = exists
             val list = r.arrAt("bindings").mapNotNull { it.obj()?.let(Binding::parse) }
-            if (list.isNotEmpty()) _bindings.value = list
-            configPath = r.objAt("config").str("path")
+            if (list.isNotEmpty()) serverBindings = list
+            _bindings.value = if (exists) {
+                val custom = list.filter { it.source != null && it.source != "default" }
+                onUserBindings(hash, custom)
+                list
+            } else {
+                UserKeymap.merge(userBindings.value, serverBindings)
+            }
             _serverActions.value = r.arrAt("actions").mapNotNull { e ->
                 val a = e.obj() ?: return@mapNotNull null
                 val title = a.str("title") ?: return@mapNotNull null // untitled block methods aren't for menus
                 ServerAction(a.str("name") ?: return@mapNotNull null, a.str("kind") ?: "lua", title, a.str("category"), a.str("description"))
             }
+            keymapLoaded = true
             r.arrAt("diagnostics").forEach { d ->
                 val o = d.obj() ?: return@forEach
                 if (o.str("severity") == "error") Log.w(TAG, "keymap: ${o.str("message")}")

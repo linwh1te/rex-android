@@ -120,6 +120,7 @@ class AppController(app: Application) : AndroidViewModel(app) {
     }.stateIn(viewModelScope, SharingStarted.Eagerly, ThemeRepository.find(app, settings.value.darkTheme, true))
 
     private val views = HashMap<String, WeakReference<TerminalView>>()
+    private var matcherHost: RexHost? = null
     private var matcherBindings: List<Binding>? = null
     private var matcher: KeyMatcher? = null
 
@@ -147,7 +148,7 @@ class AppController(app: Application) : AndroidViewModel(app) {
                 val target = SshTarget.parse(cfg.address)
                 val tunnel = target?.let { t -> SshTunnel(t, sshKeys) { cfg.secret?.let { SecretBox.open(it) } } }
                 val client = if (tunnel != null) sshClient(tunnel) else http
-                RexHost(cfg, client, viewModelScope, clientInfo, settings, ::actionDecls, ::performRemote, tunnel)
+                RexHost(cfg, client, viewModelScope, clientInfo, settings, store.userBindings, store::updateSyncedKeymap, ::actionDecls, ::performRemote, tunnel)
             } catch (e: Exception) {
                 Log.e(TAG, "can't set up host ${cfg.label}", e)
                 toast("${cfg.label}: ${e.message}")
@@ -202,6 +203,10 @@ class AppController(app: Application) : AndroidViewModel(app) {
     // ------------------------------------------------------------ selection
 
     fun select(hostId: String, sessionId: String?) {
+        if (currentHostId.value != hostId || currentSessionId.value != sessionId) {
+            matcher?.reset()
+            pendingKeys.value = ""
+        }
         currentHostId.value = hostId
         currentSessionId.value = sessionId
         store.update { it.copy(lastHostId = hostId, lastSessionId = sessionId) }
@@ -224,6 +229,8 @@ class AppController(app: Application) : AndroidViewModel(app) {
     fun selectWindow(windowId: String) {
         val h = host() ?: return
         val sid = currentSessionId.value ?: return
+        matcher?.reset()
+        pendingKeys.value = ""
         h.focusWindow(sid, windowId)
         takeControlOfWindow(h, sid, currentView()?.window(windowId))
     }
@@ -269,7 +276,8 @@ class AppController(app: Application) : AndroidViewModel(app) {
 
     private fun matcherFor(h: RexHost): KeyMatcher {
         val b = h.bindings.value
-        if (matcher == null || matcherBindings !== b) {
+        if (matcher == null || matcherHost !== h || matcherBindings !== b) {
+            matcherHost = h
             matcherBindings = b
             matcher = KeyMatcher(b) { name -> canPerform(h, name) }
         }
@@ -278,7 +286,8 @@ class AppController(app: Application) : AndroidViewModel(app) {
 
     private fun canPerform(h: RexHost, name: String): Boolean =
         name == "client.key.forward" || actionsByName.containsKey(name) ||
-            h.serverActions.value.any { it.name == name } || name.startsWith("com.superlogical.") || !name.contains('.')
+            h.serverActions.value.any { it.name == name } || name.startsWith("com.superlogical.") ||
+            (!h.keymapLoaded && !name.contains('.'))
 
     fun handleKey(ref: PaneRef, view: TerminalView, event: KeyEvent, action: String): Boolean {
         val h = host(ref.hostId) ?: return false
@@ -849,7 +858,16 @@ class AppController(app: Application) : AndroidViewModel(app) {
         ClientAction("client.scroll.top", "Scroll to Top", "Pane") { focusedView()?.scrollToTop() },
         ClientAction("client.scroll.bottom", "Scroll to Bottom", "Pane") { focusedView()?.scrollToBottom() },
         ClientAction("client.config.reload", "Reload Configuration", "App", hidden = true) {
-            launchCall("Reload config") { host()?.call("server.config_reload", buildJsonObject {}) }
+            launchCall("Reload config") {
+                val cur = host()
+                cur?.call("server.config_reload", buildJsonObject {})
+                for (other in _hosts.value.values) {
+                    if (other !== cur && other.configExists) {
+                        runCatching { other.call("server.config_reload", buildJsonObject {}) }
+                    }
+                }
+                refreshKeymaps()
+            }
         },
     )
 
@@ -887,7 +905,18 @@ class AppController(app: Application) : AndroidViewModel(app) {
     /** Key bindings, for showing next to actions in the palette. */
     fun shortcutFor(name: String): String? {
         val h = host() ?: return null
-        val all = h.bindings.value.filter { it.action == name && it.mode == null && it.args == null }
+        val alias = when {
+            name.startsWith("pane.split.") -> "pane.split" to name.removePrefix("pane.split.")
+            name.startsWith("pane.focus.") -> "pane.focus" to name.removePrefix("pane.focus.")
+            name.startsWith("pane.move.") -> "pane.move" to name.removePrefix("pane.move.")
+            else -> null
+        }
+        val all = h.bindings.value.filter { b ->
+            b.mode == null && (
+                (b.action == name && b.args == null) ||
+                    (alias != null && b.action == alias.first && b.args.str("direction") == alias.second)
+                )
+        }
         // The user's own bindings first, then the Mac-style Command ones, then anything else.
         val b = all.firstOrNull { it.source != null && it.source != "default" }
             ?: all.firstOrNull { it.rawKeys.size == 1 && it.rawKeys[0].contains("cmd") }
@@ -924,19 +953,38 @@ class AppController(app: Application) : AndroidViewModel(app) {
         private const val TAG = "RexApp"
         private const val KEY_TAG = "RexKeys"
 
-        fun prettyKey(spec: String): String = spec.split('+').joinToString("") { p ->
-            when (p.lowercase()) {
-                "cmd", "super", "command", "meta" -> "⌘"
-                "ctrl", "control" -> "⌃"
-                "alt", "opt", "option" -> "⌥"
-                "shift" -> "⇧"
-                "enter" -> "↩"
-                "escape" -> "⎋"
-                "tab" -> "⇥"
-                "backspace" -> "⌫"
-                "left" -> "←"; "right" -> "→"; "up" -> "↑"; "down" -> "↓"
-                "pageup" -> "⇞"; "pagedown" -> "⇟"
-                else -> if (p.startsWith("[Digit")) p.removePrefix("[Digit").removeSuffix("]") else if (p.length == 1) p.uppercase() else p
+        fun prettyKey(spec: String): String {
+            val parts = if (spec.endsWith("++")) spec.dropLast(2).split('+').filter { it.isNotEmpty() } + "+" else spec.split('+')
+            return parts.joinToString("") { p ->
+                when (p.lowercase()) {
+                    "cmd", "super", "command", "meta" -> "⌘"
+                    "ctrl", "control" -> "⌃"
+                    "alt", "opt", "option" -> "⌥"
+                    "shift" -> "⇧"
+                    "enter" -> "↩"
+                    "escape" -> "⎋"
+                    "tab" -> "⇥"
+                    "backspace" -> "⌫"
+                    "left", "[arrowleft]" -> "←"
+                    "right", "[arrowright]" -> "→"
+                    "up", "[arrowup]" -> "↑"
+                    "down", "[arrowdown]" -> "↓"
+                    "pageup" -> "⇞"
+                    "pagedown" -> "⇟"
+                    "[bracketleft]" -> "["
+                    "[bracketright]" -> "]"
+                    "[comma]" -> ","
+                    "[period]" -> "."
+                    "[quote]" -> "'"
+                    "[semicolon]" -> ";"
+                    "[backslash]" -> "\\"
+                    "[slash]" -> "/"
+                    "[minus]" -> "-"
+                    "[equal]" -> "="
+                    else -> if (p.startsWith("[Digit") && p.endsWith("]")) p.removePrefix("[Digit").removeSuffix("]")
+                    else if (p.startsWith("[Key") && p.endsWith("]")) p.removePrefix("[Key").removeSuffix("]")
+                    else if (p.length == 1) p.uppercase() else p
+                }
             }
         }
     }

@@ -45,6 +45,20 @@ class SnapshotDecoder(private val term: Terminal) {
     private val screenRows = ArrayList<Row>()
     private var pendingScreen: PendingScreen? = null
 
+    private class PendingKitty(
+        val id: Int,
+        val width: Int,
+        val height: Int,
+        val format: Int,
+        val compression: Int,
+        val dataLen: Int,
+        var cols: Int = 0,
+        var rows: Int = 0,
+        var data: ByteArray? = null,
+        var written: Int = 0,
+    )
+    private val pendingKitty = HashMap<Long, PendingKitty>()
+
     private class PendingScreen(val screen: Screen, val alt: Boolean, val cursorY: Int)
 
     /**
@@ -132,7 +146,9 @@ class SnapshotDecoder(private val term: Terminal) {
                 term.restoreActivate(activeAlt)
                 if (n > 0) term.restoreContinuation(buf.copyOfRange(start, start + n))
             }
-            else -> {} // Kitty graphics and unknown records are skipped.
+            TAG_KITTY_STATE -> runCatching { kittyStateRecord(Reader(start, n)) }
+            TAG_KITTY_DATA -> runCatching { kittyDataRecord(Reader(start, n)) }
+            else -> {} // Unknown records are skipped.
         }
     }
 
@@ -174,15 +190,18 @@ class SnapshotDecoder(private val term: Terminal) {
 
     private fun charset(r: Reader, into: CharsetState) {
         val raw = r.u16()
+        // Ghostty wire enum: 0=UTF-8, 1=ASCII, 2=British, 3=DEC special.
+        // These are NOT our internal CharsetState constants. Mapping ASCII to
+        // DEC turns live text after an attach (e.g. retry) into box drawing.
         for (i in 0 until 4) into.g[i] = when ((raw shr (i * 2)) and 3) {
-            1 -> CharsetState.DEC_SPECIAL
             2 -> CharsetState.BRITISH
+            3 -> CharsetState.DEC_SPECIAL
             else -> CharsetState.ASCII
         }
         into.gl = (raw shr 8) and 3
         into.gr = (raw shr 10) and 3
         val ss = (raw shr 12) and 7
-        into.singleShift = if (ss == 0) -1 else ss - 1
+        into.singleShift = if (ss in 1..4) ss - 1 else -1
     }
 
     private fun hyperlink(r: Reader): Hyperlink? {
@@ -425,6 +444,64 @@ class SnapshotDecoder(private val term: Terminal) {
         if (!pageIsHistory && pagesLeft <= 0) finishPendingScreen()
     }
 
+    private fun kittyStateRecord(r: Reader) {
+        val alt = r.u16()
+        r.u32() // total limit
+        r.u32() // next image id
+        val imageCount = r.u32()
+        val placementCount = r.u32()
+        r.u8() // flags
+        repeat(imageCount) {
+            val id = r.u32()
+            r.u32() // number
+            val width = r.u32()
+            val height = r.u32()
+            val format = r.u8()
+            val compression = r.u8()
+            val dataLen = r.u32()
+            r.u32() // transmit time
+            r.u8() // implicit
+            val key = (alt.toLong() shl 32) or (id.toLong() and 0xFFFFFFFFL)
+            pendingKitty[key] = PendingKitty(id, width, height, format, compression, dataLen)
+        }
+        repeat(placementCount) {
+            val imageId = r.u32()
+            val hasPid = r.u8()
+            if (hasPid != 0) r.u32()
+            val locTag = r.u8()
+            if (locTag == 0) r.skip(6)
+            r.u32(); r.u32(); r.u32(); r.u32(); r.u32(); r.u32()
+            val cols = r.u32()
+            val rows = r.u32()
+            r.u32() // z
+            if (locTag == 1 && cols > 0 && rows > 0) {
+                val key = (alt.toLong() shl 32) or (imageId.toLong() and 0xFFFFFFFFL)
+                pendingKitty[key]?.let { if (it.cols == 0) { it.cols = cols; it.rows = rows } }
+            }
+        }
+    }
+
+    private fun kittyDataRecord(r: Reader) {
+        val alt = r.u16()
+        val imageId = r.u32()
+        r.u32() // chunk
+        val chunkLen = r.u32()
+        val offset = r.u32()
+        val chunk = r.bytes(chunkLen)
+        val key = (alt.toLong() shl 32) or (imageId.toLong() and 0xFFFFFFFFL)
+        val pk = pendingKitty[key] ?: return
+        if (pk.dataLen <= 0 || pk.dataLen > (32 shl 20)) return
+        val buf = pk.data ?: ByteArray(pk.dataLen).also { pk.data = it }
+        val copyLen = minOf(chunk.size, buf.size - offset)
+        if (offset < 0 || copyLen <= 0) return
+        System.arraycopy(chunk, 0, buf, offset, copyLen)
+        pk.written = maxOf(pk.written, offset + copyLen)
+        if (pk.written >= pk.dataLen && alt == (if (activeAlt) 1 else 0)) {
+            term.kitty.addSnapshotImage(pk.id, pk.width, pk.height, pk.format, pk.compression, buf, pk.cols, pk.rows)
+            pendingKitty.remove(key)
+        }
+    }
+
     companion object {
         const val TAG_TERMINAL = 1
         const val TAG_SCREEN = 2
@@ -433,6 +510,8 @@ class SnapshotDecoder(private val term: Terminal) {
         const val TAG_READY = 5
         const val TAG_FINISH = 6
         const val TAG_CONTINUATION = 7
+        const val TAG_KITTY_STATE = 8
+        const val TAG_KITTY_DATA = 9
         const val MAX_RECORD = 256 shl 20
     }
 }
