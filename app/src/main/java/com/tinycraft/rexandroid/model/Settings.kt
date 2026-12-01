@@ -123,5 +123,21 @@ class SettingsStore(private val context: Context) {
         saveHosts(list)
     }
 
+    /** Move a host to the current position of another host, without changing either configuration. */
+    fun moveHost(id: String, targetId: String): Boolean {
+        val current = _hosts.value
+        val reordered = moveHost(current, id, targetId)
+        if (reordered === current) return false
+        saveHosts(reordered)
+        return true
+    }
+
     fun removeHost(id: String) = saveHosts(_hosts.value.filter { it.id != id })
+}
+
+internal fun moveHost(hosts: List<HostConfig>, id: String, targetId: String): List<HostConfig> {
+    val from = hosts.indexOfFirst { it.id == id }
+    val to = hosts.indexOfFirst { it.id == targetId }
+    if (from < 0 || to < 0 || from == to) return hosts
+    return hosts.toMutableList().apply { add(to, removeAt(from)) }
 }

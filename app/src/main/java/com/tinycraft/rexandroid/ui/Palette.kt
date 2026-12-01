@@ -284,9 +284,11 @@ private fun iconForCategory(cat: String): ImageVector = when (cat) {
 @Composable
 private fun SessionSwitcher(c: AppController) {
     val hosts by c.hosts.collectAsState()
+    val configs by c.hostConfigs.collectAsState()
     val dismiss = { c.overlay.value = Overlay.NONE }
     val items = ArrayList<PaletteItem>()
-    for (h in hosts.values) {
+    for (cfg in configs) {
+        val h = hosts[cfg.id] ?: continue
         val views = h.views.value
         val meta = h.meta.value
         for (s in h.sessions.value) {

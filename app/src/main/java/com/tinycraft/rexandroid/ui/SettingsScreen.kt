@@ -1,9 +1,11 @@
 package com.tinycraft.rexandroid.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,6 +27,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.DragIndicator
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Palette
@@ -38,8 +41,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -47,10 +52,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
@@ -58,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.zIndex
 import com.tinycraft.rexandroid.BuildConfigInfo
 import com.tinycraft.rexandroid.protocol.ConnState
 import com.tinycraft.rexandroid.ui.theme.TerminalTheme
@@ -107,14 +123,19 @@ fun SettingsScreen(c: AppController) {
                         Text(section.title, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = colors.text, modifier = Modifier.weight(1f))
                         ToolButton(Icons.Outlined.Close, "Close") { c.settingsOpen.value = false }
                     }
-                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 12.dp)) {
+                    val scrollState = rememberScrollState()
+                    var viewport by remember { mutableStateOf(Rect.Zero) }
+                    Column(
+                        Modifier.fillMaxSize().onGloballyPositioned { viewport = it.boundsInWindow() }
+                            .verticalScroll(scrollState).padding(horizontal = 24.dp, vertical = 12.dp),
+                    ) {
                         when (section) {
                             Section.GENERAL -> GeneralSection(c)
                             Section.INTERFACE -> InterfaceSection(c)
                             Section.THEMES -> ThemesSection(c)
                             Section.TERMINAL -> TerminalSection(c)
                             Section.KEYBOARD -> KeyboardSection(c)
-                            Section.HOSTS -> HostsSection(c)
+                            Section.HOSTS -> HostsSection(c, scrollState, viewport)
                             Section.ABOUT -> AboutSection(c)
                         }
                         Spacer(Modifier.height(24.dp))
@@ -359,25 +380,84 @@ private fun KeyboardSection(c: AppController) {
 }
 
 @Composable
-private fun HostsSection(c: AppController) {
+private fun HostsSection(c: AppController, scrollState: ScrollState, viewport: Rect) {
     val configs by c.hostConfigs.collectAsState()
     val hosts by c.hosts.collectAsState()
     val colors = Rex.colors
-    Group("Hosts", "Each host is a Rex server this device connects to.") {
+    val reorder = remember { HostReorderState() }
+    HostReorderAutoScroll(reorder, scrollState, viewport, c.store)
+
+    Group("Hosts", "Each host is a Rex server this device connects to. Drag the handles to change their sidebar order.") {
         if (configs.isEmpty()) SettingRow("No hosts yet", "Add one to get started.")
         configs.forEachIndexed { i, cfg ->
-            if (i > 0) Divider()
-            val st = hosts[cfg.id]?.state?.collectAsState()?.value
-            SettingRow(
-                cfg.label, cfg.address + "  ·  " + when (st) {
+            key(cfg.id) {
+                DisposableEffect(cfg.id) { onDispose { reorder.bounds.remove(cfg.id) } }
+                val st = hosts[cfg.id]?.state?.collectAsState()?.value
+                val subtitle = cfg.address + "  ·  " + when (st) {
                     is ConnState.Connected -> "connected"
                     is ConnState.Connecting -> st.lastError ?: "connecting"
                     is ConnState.Failed -> st.error
                     else -> if (cfg.enabled) "offline" else "disabled"
-                },
-                onClick = { c.dialog.value = Dialog.EditHost(cfg) },
-            ) {
-                Text("Edit", fontSize = 13.sp, color = colors.accent)
+                }
+                val dragging = reorder.draggedId == cfg.id
+                Box(
+                    Modifier.fillMaxWidth().zIndex(if (dragging) 1f else 0f).onGloballyPositioned {
+                        reorder.bounds[cfg.id] = HostRowBounds(it.positionInWindow().y, it.size.height.toFloat())
+                    },
+                ) {
+                    Column(
+                        Modifier.graphicsLayer { translationY = reorder.translation(cfg.id) }
+                            .background(if (dragging) colors.selected else colors.raised),
+                    ) {
+                        if (i > 0) Divider()
+                        Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                Modifier.weight(1f).clickable { c.dialog.value = Dialog.EditHost(cfg) }.padding(vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(cfg.label, fontSize = 14.sp, color = colors.text)
+                                    Text(subtitle, fontSize = 12.sp, color = colors.textSecondary)
+                                }
+                                Text("Edit", fontSize = 13.sp, color = colors.accent, modifier = Modifier.padding(start = 8.dp))
+                            }
+                            if (configs.size > 1) {
+                                var handlePosition by remember { mutableStateOf(Offset.Zero) }
+                                Box(
+                                    Modifier.size(48.dp).onGloballyPositioned { handlePosition = it.positionInWindow() }
+                                        .semantics {
+                                            contentDescription = "Reorder ${cfg.label}"
+                                            customActions = buildList {
+                                                if (i > 0) add(CustomAccessibilityAction("Move up") {
+                                                    val list = c.store.hosts.value
+                                                    val index = list.indexOfFirst { it.id == cfg.id }
+                                                    index > 0 && c.store.moveHost(cfg.id, list[index - 1].id)
+                                                })
+                                                if (i < configs.lastIndex) add(CustomAccessibilityAction("Move down") {
+                                                    val list = c.store.hosts.value
+                                                    val index = list.indexOfFirst { it.id == cfg.id }
+                                                    index >= 0 && index < list.lastIndex && c.store.moveHost(cfg.id, list[index + 1].id)
+                                                })
+                                            }
+                                        }
+                                        .pointerInput(reorder, cfg.id) {
+                                            detectDragGestures(
+                                                onDragStart = { reorder.start(cfg.id, handlePosition.y + it.y) },
+                                                onDragEnd = { reorder.finish() },
+                                                onDragCancel = { reorder.end() },
+                                            ) { change, amount ->
+                                                change.consume()
+                                                reorder.dragBy(amount.y)
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Outlined.DragIndicator, null, tint = colors.textTertiary, modifier = Modifier.size(20.dp))
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
         Divider()
