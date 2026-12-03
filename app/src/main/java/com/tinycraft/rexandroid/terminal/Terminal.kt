@@ -913,8 +913,9 @@ class Terminal(cols: Int, rows: Int, scrollbackRows: Int = 10_000) : VtParser.Ha
                             else -> st.copy(underlineColor = color)
                         }
                     }
+                    // The semicolon form consumes the following parameters; the colon
+                    // form's sub-parameters are skipped below, never read as SGR codes.
                     i += used
-                    subs = 0
                 }
                 39 -> st = st.copy(fg = Colors.DEFAULT)
                 in 40..47 -> st = st.copy(bg = Colors.palette(v - 40))
