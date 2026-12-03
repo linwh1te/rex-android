@@ -88,6 +88,7 @@ class RexHost(
     private val actionDecls: () -> JsonArray,
     private val performer: suspend (PerformRequest) -> JsonElement?,
     private val tunnel: com.tinycraft.rexandroid.protocol.SshTunnel? = null,
+    private val seenLedger: SeenLedger = SeenLedger.NONE,
 ) {
     val conn = ControlConnection(http, ServerAddress.candidates(config.address), clientInfo, scope)
     val state: StateFlow<ConnState> = conn.state
@@ -122,6 +123,8 @@ class RexHost(
     val clientId: String? get() = conn.clientId
 
     private val statusRecords = ConcurrentHashMap<String, MutableMap<String, JsonObject>>()
+    /** Counts each block's program status events, to tell when a program_status reply may be stale. */
+    private val statusEvents = ConcurrentHashMap<String, Int>()
     private val viewRefresh = ConcurrentHashMap<String, Job>()
     private val viewDirty = ConcurrentHashMap<String, Long>()
     private val lastSize = ConcurrentHashMap<String, Pair<Int, Int>>()
@@ -179,7 +182,14 @@ class RexHost(
     private suspend fun attach(sessionId: String) {
         try {
             val r = conn.callObj("session.attach", buildJsonObject { put("session_id", sessionId) }) ?: return
-            r.objAt("view")?.let { applyView(SessionView.parse(it)) }
+            val view = r.objAt("view")?.let(SessionView::parse) ?: return
+            val known = _meta.value.keys
+            applyView(view)
+            // Events sent while this client had no connection are lost, so read the details of the
+            // blocks we already knew again; applyView loads the new ones.
+            for (w in view.windows) for (b in w.allBlocks) {
+                if (b.isTerminal && b.id in known) scope.launch { loadMeta(sessionId, b.id) }
+            }
         } catch (e: RexException) {
             if (e.code == "session_not_found") removeSession(sessionId)
             else Log.w(TAG, "attach $sessionId failed: ${e.message}")
@@ -197,7 +207,7 @@ class RexHost(
         _sessions.update { l -> l.map { if (it.id == v.sessionId && v.label.isNotEmpty()) it.copy(label = v.label) else it } }
         for (w in v.windows) for (b in w.allBlocks) {
             if (b.isTerminal && !_meta.value.containsKey(b.id)) {
-                _meta.update { it + (b.id to BlockMeta()) }
+                _meta.update { it + (b.id to newMeta(b.id)) }
                 scope.launch { loadMeta(v.sessionId, b.id) }
             }
             terminals[b.id]?.sessionId = v.sessionId
@@ -239,10 +249,19 @@ class RexHost(
         val title = m("title")
         val pwd = m("pwd")
         val proc = m("process")
-        val status = m("program_status")
-        status.arrAt("records").forEach { r ->
-            val rec = r.obj() ?: return@forEach
-            statusRecords.getOrPut(blockId) { ConcurrentHashMap() }[rec.str("id") ?: ""] = rec
+        // The reply replaces what we had. If a status event arrives while we wait, the reply may
+        // be older than the event, so ask again.
+        for (attempt in 0 until 3) {
+            val before = statusEvents[blockId] ?: 0
+            val status = m("program_status") ?: break
+            if ((statusEvents[blockId] ?: 0) != before) continue
+            val records = ConcurrentHashMap<String, JsonObject>()
+            status.arrAt("records").forEach { r ->
+                val rec = r.obj() ?: return@forEach
+                records[rec.str("id") ?: ""] = rec
+            }
+            statusRecords[blockId] = records
+            break
         }
         updateMeta(blockId) {
             it.copy(
@@ -254,9 +273,11 @@ class RexHost(
     }
 
     private fun BlockMeta.withActivity(records: Map<String, JsonObject>?): BlockMeta {
-        if (records.isNullOrEmpty()) return copy(activity = ActivityState.NONE, activityApp = "", activityMessage = "", progress = null)
+        if (records.isNullOrEmpty()) return copy(activity = ActivityState.NONE, activityApp = "", activityMessage = "", progress = null, activityAt = 0)
         val order = listOf("blocked", "error", "working", "done", "idle")
         val best = records.values.minByOrNull { r -> order.indexOf(r.str("state")).let { if (it < 0) 99 else it } }
+        // The newest report in the state shown, so a later "done" asks for attention again.
+        val at = records.values.filter { it.str("state") == best.str("state") }.maxOfOrNull { reportedAt(it) } ?: 0L
         val st = when (best.str("state")) {
             "blocked" -> ActivityState.BLOCKED
             "error" -> ActivityState.ERROR
@@ -270,18 +291,27 @@ class RexHost(
             activityApp = best.str("effective_app") ?: best.str("app") ?: "",
             activityMessage = best.str("msg") ?: best.str("title") ?: "",
             progress = best.int("progress"),
+            activityAt = at,
         )
     }
 
+    /** A record's updated_at in microseconds, or now by this device's clock if it has none. */
+    private fun reportedAt(rec: JsonObject): Long = rec.str("updated_at")?.let { s ->
+        try { java.time.OffsetDateTime.parse(s).toInstant().let { it.epochSecond * 1_000_000 + it.nano / 1000 } } catch (_: Exception) { null }
+    } ?: (System.currentTimeMillis() * 1000)
+
+    private fun newMeta(blockId: String) = BlockMeta(seenAt = seenLedger.get(blockId))
+
     private fun updateMeta(blockId: String, f: (BlockMeta) -> BlockMeta) {
-        _meta.update { m -> m + (blockId to f(m[blockId] ?: BlockMeta())) }
+        _meta.update { m -> m + (blockId to f(m[blockId] ?: newMeta(blockId))) }
     }
 
+    /** The user has looked at the block: clear its bell, and its done or error mark. */
     fun clearAttention(blockId: String) {
         val m = _meta.value[blockId] ?: return
-        if (m.bell || m.activity == ActivityState.DONE) {
-            updateMeta(blockId) { it.copy(bell = false) }
-        }
+        if (!m.bell && m.activityAt <= m.seenAt) return
+        updateMeta(blockId) { it.copy(bell = false, seenAt = maxOf(it.seenAt, it.activityAt)) }
+        if (m.activityAt > m.seenAt) seenLedger.put(blockId, m.activityAt)
     }
 
     suspend fun fetchKeymap() {
@@ -369,6 +399,7 @@ class RexHost(
                 terminals.remove(id)?.stream?.close()
                 _meta.update { it - id }
                 statusRecords.remove(id)
+                statusEvents.remove(id)
             }
             "block_event" -> onBlockEvent(sessionId, p ?: return)
         }
@@ -382,11 +413,13 @@ class RexHost(
             "pwd_changed" -> updateMeta(blockId) { it.copy(pwd = data.str("pwd") ?: "") }
             "process_changed" -> updateMeta(blockId) { it.copy(process = data.objAt("foreground").str("name") ?: "") }
             "program_status_changed" -> {
+                statusEvents.merge(blockId, 1, Int::plus)
                 val rec = data.objAt("record") ?: return
                 statusRecords.getOrPut(blockId) { ConcurrentHashMap() }[data.str("id") ?: ""] = rec
                 updateMeta(blockId) { it.withActivity(statusRecords[blockId]) }
             }
             "program_status_removed" -> {
+                statusEvents.merge(blockId, 1, Int::plus)
                 val recs = statusRecords[blockId]
                 data.arrAt("ids").forEach { (it as? JsonPrimitive)?.content?.let { id -> recs?.remove(id) } }
                 updateMeta(blockId) { it.withActivity(statusRecords[blockId]) }

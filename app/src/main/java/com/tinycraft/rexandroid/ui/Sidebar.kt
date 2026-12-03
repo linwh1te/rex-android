@@ -288,13 +288,13 @@ private fun TabRow(
 @Composable
 private fun SessionActivity(windows: List<WindowView>, meta: Map<String, BlockMeta>) {
     val all = windows.flatMap { it.allBlocks }.mapNotNull { meta[it.id] }
-    if (all.any { it.activity == ActivityState.BLOCKED }) ActivityIcon(ActivityState.BLOCKED, false)
+    if (all.any { it.badge == ActivityState.BLOCKED }) ActivityIcon(ActivityState.BLOCKED, false)
 }
 
 @Composable
 private fun WindowActivity(metas: List<BlockMeta>) {
     val order = listOf(ActivityState.BLOCKED, ActivityState.ERROR, ActivityState.WORKING, ActivityState.DONE)
-    val st = order.firstOrNull { s -> metas.any { it.activity == s } }
+    val st = order.firstOrNull { s -> metas.any { it.badge == s } }
     val bell = metas.any { it.bell }
     if (st != null) ActivityIcon(st, bell) else if (bell) ActivityIcon(ActivityState.NONE, true)
 }

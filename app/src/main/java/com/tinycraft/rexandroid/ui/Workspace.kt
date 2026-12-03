@@ -189,7 +189,7 @@ private fun TabChip(c: AppController, view: SessionView, w: WindowView, index: I
             val st = listOf(
                 com.tinycraft.rexandroid.model.ActivityState.BLOCKED, com.tinycraft.rexandroid.model.ActivityState.ERROR,
                 com.tinycraft.rexandroid.model.ActivityState.WORKING, com.tinycraft.rexandroid.model.ActivityState.DONE,
-            ).firstOrNull { s -> metas.any { it.activity == s } }
+            ).firstOrNull { s -> metas.any { it.badge == s } }
             if (st != null || metas.any { it.bell }) ActivityIcon(st ?: com.tinycraft.rexandroid.model.ActivityState.NONE, metas.any { it.bell })
             Text(
                 title, fontSize = 12.5.sp, color = if (active) colors.text else colors.textSecondary,

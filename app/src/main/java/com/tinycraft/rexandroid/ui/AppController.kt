@@ -26,6 +26,7 @@ import com.tinycraft.rexandroid.model.HostConfig
 import com.tinycraft.rexandroid.model.HostNotice
 import com.tinycraft.rexandroid.model.LayoutNode
 import com.tinycraft.rexandroid.model.PerformRequest
+import com.tinycraft.rexandroid.model.PrefsSeenLedger
 import com.tinycraft.rexandroid.model.RexHost
 import com.tinycraft.rexandroid.model.SessionView
 import com.tinycraft.rexandroid.model.SettingsStore
@@ -45,12 +46,15 @@ import com.tinycraft.rexandroid.ui.terminal.TerminalView
 import com.tinycraft.rexandroid.ui.terminal.TerminalViewClient
 import com.tinycraft.rexandroid.ui.theme.TerminalTheme
 import com.tinycraft.rexandroid.ui.theme.ThemeRepository
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
@@ -114,6 +118,9 @@ class AppController(app: Application) : AndroidViewModel(app) {
 
     val systemDark = MutableStateFlow(true)
 
+    /** Whether the app is on screen, so the window it shows counts as seen. */
+    val appVisible = MutableStateFlow(false)
+
     val theme: StateFlow<TerminalTheme> = combine(settings, systemDark) { s, sys ->
         val dark = when (s.colorScheme) { "light" -> false; "dark" -> true; else -> sys }
         ThemeRepository.find(app, if (dark) s.darkTheme else s.lightTheme, dark)
@@ -148,7 +155,7 @@ class AppController(app: Application) : AndroidViewModel(app) {
                 val target = SshTarget.parse(cfg.address)
                 val tunnel = target?.let { t -> SshTunnel(t, sshKeys) { cfg.secret?.let { SecretBox.open(it) } } }
                 val client = if (tunnel != null) sshClient(tunnel) else http
-                RexHost(cfg, client, viewModelScope, clientInfo, settings, store.userBindings, store::updateSyncedKeymap, ::actionDecls, ::performRemote, tunnel)
+                RexHost(cfg, client, viewModelScope, clientInfo, settings, store.userBindings, store::updateSyncedKeymap, ::actionDecls, ::performRemote, tunnel, seenLedger)
             } catch (e: Exception) {
                 Log.e(TAG, "can't set up host ${cfg.label}", e)
                 toast("${cfg.label}: ${e.message}")
@@ -178,6 +185,7 @@ class AppController(app: Application) : AndroidViewModel(app) {
 
     // Lazy: hosts restored during init need it before this line would run.
     val sshKeys by lazy { SshKeys(getApplication()) }
+    private val seenLedger by lazy { PrefsSeenLedger(getApplication()) }
 
     /** An HTTP client whose connections are SSH channels to the host's Rex server. */
     fun sshClient(tunnel: SshTunnel): OkHttpClient = http.newBuilder()
@@ -935,11 +943,33 @@ class AppController(app: Application) : AndroidViewModel(app) {
     // and creates hosts, which use sshKeys, actions and the rest.
     init {
         viewModelScope.launch { hostConfigs.collect { syncHosts(it) } }
+        watchShownWindow()
         viewModelScope.launch {
             var lastTheme: String? = null
             theme.collect { t ->
                 if (lastTheme != null && lastTheme != t.id) reapplyTheme()
                 lastTheme = t.id
+            }
+        }
+    }
+
+    /** Clears the done, error, and bell marks of the blocks on screen, as they change. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun watchShownWindow() {
+        viewModelScope.launch {
+            combine(_hosts, currentHostId, currentSessionId, appVisible) { hosts, hostId, sessionId, visible ->
+                if (visible && sessionId != null) hostId?.let { hosts[it] }?.let { it to sessionId } else null
+            }.flatMapLatest { shown ->
+                val (h, sid) = shown ?: return@flatMapLatest flowOf(null)
+                combine(h.views, h.meta) { views, meta -> Triple(h, views[sid]?.activeWindow, meta) }
+            }.collect { shown ->
+                val (h, w, meta) = shown ?: return@collect
+                w ?: return@collect
+                val onScreen = w.tiledZoomedBlockId?.let { listOf(it) } ?: w.allBlocks.map { it.id }
+                for (id in onScreen) {
+                    val m = meta[id] ?: continue
+                    if (m.bell || m.activityAt > m.seenAt) h.clearAttention(id)
+                }
             }
         }
     }

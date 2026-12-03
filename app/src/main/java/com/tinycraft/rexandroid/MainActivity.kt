@@ -54,6 +54,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        controller.appVisible.value = true
+    }
+
+    override fun onStop() {
+        controller.appVisible.value = false
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
         // Coming back from the background: don't wait out a reconnect backoff.

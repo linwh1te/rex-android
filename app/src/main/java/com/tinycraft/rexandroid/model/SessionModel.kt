@@ -177,9 +177,20 @@ data class BlockMeta(
     val activityApp: String = "",
     val activityMessage: String = "",
     val progress: Int? = null,
+    /** When the status behind [activity] was reported, in microseconds by the server's clock. */
+    val activityAt: Long = 0,
+    /** The [activityAt] of the newest status the user has looked at. */
+    val seenAt: Long = 0,
     val bell: Boolean = false,
     val exited: Boolean = false,
 ) {
+    /** True while a finished or failed program's status hasn't been looked at. */
+    val unseen: Boolean get() = (activity == ActivityState.DONE || activity == ActivityState.ERROR) && activityAt > seenAt
+
+    /** The activity to mark the block with: done and error stop asking for attention once seen. */
+    val badge: ActivityState
+        get() = if ((activity == ActivityState.DONE || activity == ActivityState.ERROR) && !unseen) ActivityState.NONE else activity
+
     /** A short directory name for display, from a file:// URL or a path. */
     val dirName: String
         get() {
